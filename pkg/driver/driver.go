@@ -40,15 +40,16 @@ type IDriver interface {
 
 type Driver struct {
 	// *csicommon.CSIDriver
-	name       string
-	nodeID     string
-	version    string
-	endpoint   string
-	tools      tools
-	csCap      []*csi.ControllerServiceCapability
-	vCap       []*csi.VolumeCapability_AccessMode
-	nsCap      []*csi.NodeServiceCapability
-	DsmService interfaces.IDsmService
+	name         string
+	nodeID       string
+	version      string
+	endpoint     string
+	tools        tools
+	csCap        []*csi.ControllerServiceCapability
+	vCap         []*csi.VolumeCapability_AccessMode
+	nsCap        []*csi.NodeServiceCapability
+	DsmService   interfaces.IDsmService
+	swarmNodeIPs []string
 }
 
 func NewControllerAndNodeDriver(nodeID string, endpoint string, dsmService interfaces.IDsmService, tools tools) (*Driver, error) {

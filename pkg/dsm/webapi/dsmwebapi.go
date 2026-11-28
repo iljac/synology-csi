@@ -12,7 +12,6 @@ import (
 	"io/ioutil"
 	"net/http"
 	"net/url"
-	"regexp"
 
 	"github.com/SynologyOpenSource/synology-csi/pkg/logger"
 	log "github.com/sirupsen/logrus"
@@ -222,10 +221,11 @@ func (dsm *DSM) Login() error {
 
 	resp, err := dsm.sendRequestWithoutConnectionCheck("", &LoginResp{}, params, "webapi/auth.cgi")
 	if err != nil {
-		r, _ := regexp.Compile("passwd=.*&")
-		temp := r.ReplaceAllString(err.Error(), "")
-
-		return fmt.Errorf("%s", temp)
+		// A transport error can include the entire login URL.
+		if urlErr, ok := err.(*url.Error); ok {
+			return urlErr.Err
+		}
+		return err
 	}
 
 	loginResp, ok := resp.Data.(*LoginResp)

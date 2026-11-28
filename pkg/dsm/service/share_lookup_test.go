@@ -91,3 +91,17 @@ func TestSharesWithoutTheCsiPrefixAreIgnored(t *testing.T) {
 		t.Errorf("expected shares outside the CSI prefix to be skipped, got %d calls", calls)
 	}
 }
+
+func TestSwarmShareIsNFSBeforeItsFirstExport(t *testing.T) {
+	dsm := &webapi.DSM{Ip: "192.0.2.1"}
+	share := webapi.ShareInfo{
+		Name: "k8s-csi-sw-test", Desc: models.SwarmNFSShareDescription, VolPath: "/volume1",
+	}
+	got, err := NewDsmService().shareToVolume(dsm, share)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.Protocol != "nfs" || got.BaseDir != "/volume1/k8s-csi-sw-test" {
+		t.Fatalf("unexpected NFS volume %+v", got)
+	}
+}

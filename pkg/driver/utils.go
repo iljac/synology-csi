@@ -64,6 +64,13 @@ func getK8sClient() clientset.Interface {
 }
 
 func NewNodeServer(d *Driver) *nodeServer {
+	var nodeAddresses func(context.Context) ([]string, error)
+	if d.swarmNodeIPs != nil {
+		nodeAddresses = func(context.Context) ([]string, error) { return d.swarmNodeIPs, nil }
+	} else {
+		client := getK8sClient()
+		nodeAddresses = func(ctx context.Context) ([]string, error) { return getNodeAddress(ctx, client) }
+	}
 	return &nodeServer{
 		Driver:     d,
 		dsmService: d.DsmService,
@@ -76,8 +83,8 @@ func NewNodeServer(d *Driver) *nodeServer {
 			chapPassword: "",
 			tools:        d.tools,
 		},
-		Client: getK8sClient(),
-		tools:  d.tools,
+		nodeAddresses: nodeAddresses,
+		tools:         d.tools,
 	}
 }
 

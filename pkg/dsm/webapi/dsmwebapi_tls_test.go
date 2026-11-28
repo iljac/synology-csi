@@ -131,6 +131,9 @@ func TestHTTPS_DefaultRejectsUntrustedCert(t *testing.T) {
 		t.Fatal("expected TLS certificate error, got nil — self-signed cert was accepted without InsecureSkipVerify or TLSCACert")
 	}
 	msg := err.Error()
+	if strings.Contains(msg, "account=") || strings.Contains(msg, "passwd=") {
+		t.Fatal("login error contains credential parameters")
+	}
 	if !strings.Contains(msg, "certificate") && !strings.Contains(msg, "x509") && !strings.Contains(msg, "tls") {
 		t.Fatalf("expected a TLS/certificate error, got: %v", err)
 	}
