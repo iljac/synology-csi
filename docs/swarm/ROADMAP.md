@@ -1,6 +1,9 @@
-# Synology CSI for Docker Swarm — roadmap v0.3
+# Synology CSI for Docker Swarm — roadmap v0.4
 
 Status: proposed; no implementation or test results yet. NFSv4.1 only for the Swarm target. Synology owns storage, redundancy, snapshots and backup. Preserve upstream Kubernetes support and Apache-2.0 notices.
+
+## Immediate priority and scope
+Port the existing working Synology CSI implementation to Docker Swarm first, with minimal changes and one DSM Shared Folder per Docker volume. Preserve existing provisioning and NFS behavior for isolated test use. Do not implement subdirectory exports, a new provisioner, BPF LSM or hardware attestation during the compatibility MVP. Subdirectory exports are deferred research; existing DSM-managed Shared Folders remain the baseline. Phase 2 follows only after compatibility is demonstrated. Phase 3 and broader platform work are deferred. The compatibility MVP is not approved for production.
 
 ## Initial source review
 - main.go starts a combined controller/node driver.
