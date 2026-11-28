@@ -7,6 +7,7 @@ on:
       - '**/*.go'
       - 'Dockerfile'
       - 'Makefile'
+      - 'deploy/swarm/**'
   pull_request:
     paths:
       - '.github/workflows/ci.yaml'
@@ -14,6 +15,7 @@ on:
       - '**/*.go'
       - 'Dockerfile'
       - 'Makefile'
+      - 'deploy/swarm/**'
 
 jobs:
   build:
@@ -33,3 +35,32 @@ jobs:
 
       - name: Build binary
         run: make build
+
+      - name: Run unit tests
+        run: go test ./pkg/...
+
+  build-swarm-plugin:
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+    strategy:
+      matrix:
+        arch: [amd64, arm64]
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v6.0.1
+
+      - name: Build managed plugin bundle
+        run: ./deploy/swarm/build.sh "${{ matrix.arch }}" "$RUNNER_TEMP/synology-swarm"
+
+      - name: Check bundle and architecture
+        env:
+          ARCH: ${{ matrix.arch }}
+        run: |
+          bundle="$RUNNER_TEMP/synology-swarm"
+          jq -e '.propagatedMount == "/data/published"' "$bundle/config.json"
+          test -x "$bundle/rootfs/sbin/mount.nfs"
+          test -x "$bundle/rootfs/usr/local/bin/synology-csi-swarm"
+          case "$ARCH" in amd64) machine='x86-64' ;; arm64) machine='AArch64' ;; esac
+          readelf -h "$bundle/rootfs/usr/local/bin/synology-csi-driver" | grep -F "$machine"
+          readelf -h "$bundle/rootfs/sbin/mount.nfs" | grep -F "$machine"

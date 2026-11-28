@@ -14,6 +14,7 @@ type CreateK8sVolumeSpec struct {
 	BackendName      string
 	Description      string
 	ShareName        string
+	ShareDescription string
 	Location         string
 	Size             int64
 	Type             string

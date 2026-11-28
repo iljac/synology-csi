@@ -43,12 +43,12 @@ import (
 )
 
 type nodeServer struct {
-	Driver     *Driver
-	Mounter    *mount.SafeFormatAndMount
-	dsmService interfaces.IDsmService
-	Initiator  *initiatorDriver
-	Client     clientset.Interface
-	tools      tools
+	Driver        *Driver
+	Mounter       *mount.SafeFormatAndMount
+	dsmService    interfaces.IDsmService
+	Initiator     *initiatorDriver
+	nodeAddresses func(context.Context) ([]string, error)
+	tools         tools
 }
 
 func waitForDevicePathToExist(path string) error {
@@ -689,7 +689,7 @@ func (ns *nodeServer) nodeStageNFSVolume(ctx context.Context, spec *models.NodeS
 		return nil, status.Error(codes.InvalidArgument, "NFS protocol only allows 'mount' access type")
 	}
 
-	nodeIps, err := getNodeAddress(ctx, ns.Client)
+	nodeIps, err := ns.nodeAddresses(ctx)
 	if err != nil {
 		return nil, status.Error(codes.Internal, fmt.Sprintf("Failed to get node IPs for NFS privilege setting, err: %v", err))
 	}
@@ -765,6 +765,10 @@ func (ns *nodeServer) NodeStageVolume(ctx context.Context, req *csi.NodeStageVol
 		FormatOptions:     req.VolumeContext["formatOptions"],
 	}
 
+	if ns.Driver.swarmNodeIPs != nil && (req.VolumeContext["protocol"] != utils.ProtocolNfs || volumeCapability.GetMount() == nil) {
+		return nil, status.Error(codes.InvalidArgument, "Swarm requires an NFS mount volume")
+	}
+
 	switch req.VolumeContext["protocol"] {
 	case utils.ProtocolSmb:
 		return ns.nodeStageSMBVolume(ctx, spec, req.GetSecrets())
@@ -785,6 +789,11 @@ func (ns *nodeServer) NodeUnstageVolume(ctx context.Context, req *csi.NodeUnstag
 	}
 	if stagingTargetPath == "" {
 		return nil, status.Error(codes.InvalidArgument, "Target path missing in request")
+	}
+
+	// Swarm NFS staging only configures the export; all mounts live at the publish target.
+	if ns.Driver.swarmNodeIPs != nil {
+		return &csi.NodeUnstageVolumeResponse{}, nil
 	}
 
 	notMount, err := mount.IsNotMountPoint(ns.Mounter.Interface, stagingTargetPath)
@@ -830,6 +839,11 @@ func (ns *nodeServer) NodePublishVolume(ctx context.Context, req *csi.NodePublis
 		return nil, status.Error(codes.InvalidArgument, "Volume capability missing in request")
 	}
 
+	swarm := ns.Driver.swarmNodeIPs != nil
+	if swarm && (req.VolumeContext["protocol"] != utils.ProtocolNfs || req.GetVolumeCapability().GetMount() == nil) {
+		return nil, status.Error(codes.InvalidArgument, "Swarm requires an NFS mount volume")
+	}
+
 	isBlock := req.GetVolumeCapability().GetBlock() != nil // raw block, for iscsi, nvme-tcp protocol
 	fsType := req.GetVolumeCapability().GetMount().GetFsType()
 	options := []string{}
@@ -839,7 +853,11 @@ func (ns *nodeServer) NodePublishVolume(ctx context.Context, req *csi.NodePublis
 
 	// nfs
 	if req.VolumeContext["protocol"] == utils.ProtocolNfs {
-		options = append(options, req.GetVolumeCapability().GetMount().GetMountFlags()...)
+		if swarm {
+			options = append(options, "nfsvers="+swarmNFSVersion)
+		} else {
+			options = append(options, req.GetVolumeCapability().GetMount().GetMountFlags()...)
+		}
 
 		var server, baseDir string             //NFSTODO: subDir
 		var mountPermissionsUint uint64 = 0750 // default
@@ -885,7 +903,7 @@ func (ns *nodeServer) NodePublishVolume(ctx context.Context, req *csi.NodePublis
 			// regeneration, then try once more.
 			log.Warnf("NFS server has no export for %s although the share should have one; "+
 				"re-saving its privilege to regenerate the export table and retrying the mount", source)
-			if nodeIps, ipErr := getNodeAddress(ctx, ns.Client); ipErr != nil {
+			if nodeIps, ipErr := ns.nodeAddresses(ctx); ipErr != nil {
 				log.Errorf("Failed to get node IPs to restore the export of %s: %v", source, ipErr)
 			} else if saveErr := ns.setNFSVolumePrivilege(
 				"//"+server+"/"+path.Base(baseDir), nodeIps, utils.AuthTypeReadWrite, true); saveErr != nil {
@@ -904,7 +922,7 @@ func (ns *nodeServer) NodePublishVolume(ctx context.Context, req *csi.NodePublis
 			return nil, status.Error(codes.Internal, err.Error())
 		}
 
-		if mountPermissionsUint > 0 {
+		if !swarm && mountPermissionsUint > 0 {
 			if err := chmodIfPermissionMismatch(targetPath, os.FileMode(mountPermissionsUint)); err != nil {
 				return nil, status.Error(codes.Internal, err.Error())
 			}

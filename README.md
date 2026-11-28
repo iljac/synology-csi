@@ -2,6 +2,8 @@
 
 The official [Container Storage Interface](https://github.com/container-storage-interface) driver for Synology NAS.
 
+For the Docker Swarm compatibility preview, see the [Swarm installation guide](docs/swarm/README.md).
+
 ### Container Images & Kubernetes Compatibility
 Driver Name: csi.san.synology.com
 | Driver Version                                                                   | Image                                                                 | Supported K8s Version |

@@ -5,9 +5,10 @@
 package common
 
 import (
-	"io/ioutil"
-	"gopkg.in/yaml.v2"
+	"errors"
 	log "github.com/sirupsen/logrus"
+	"gopkg.in/yaml.v2"
+	"io/ioutil"
 )
 
 type ClientInfo struct {
@@ -35,8 +36,8 @@ func LoadConfig(configPath string) (*SynoInfo, error) {
 	info := SynoInfo{}
 	err = yaml.Unmarshal(file, &info)
 	if err != nil {
-		log.Errorf("Failed to parse config: %v", err)
-		return nil, err
+		// YAML type errors can contain values from the credential file.
+		return nil, errors.New("invalid DSM config YAML")
 	}
 
 	return &info, nil

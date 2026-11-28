@@ -104,7 +104,12 @@ func parseDevAttribs(params map[string]string) (map[string]bool, error) {
 }
 
 func (cs *controllerServer) CreateVolume(ctx context.Context, req *csi.CreateVolumeRequest) (*csi.CreateVolumeResponse, error) {
-	sizeInByte, err := getSizeByCapacityRange(req.GetCapacityRange())
+	swarm := cs.Driver.swarmNodeIPs != nil
+	capacity := req.GetCapacityRange()
+	if swarm && capacity != nil && capacity.GetRequiredBytes() == 0 {
+		capacity = &csi.CapacityRange{RequiredBytes: utils.UNIT_GB, LimitBytes: capacity.GetLimitBytes()}
+	}
+	sizeInByte, err := getSizeByCapacityRange(capacity)
 	volName, volCap := req.GetName(), req.GetVolumeCapabilities()
 	volContentSrc := req.GetVolumeContentSource()
 
@@ -120,7 +125,7 @@ func (cs *controllerServer) CreateVolume(ctx context.Context, req *csi.CreateVol
 		return nil, status.Errorf(codes.InvalidArgument, "No name is provided")
 	}
 
-	if volCap == nil {
+	if len(volCap) == 0 {
 		return nil, status.Errorf(codes.InvalidArgument, "No volume capabilities are provided")
 	}
 
@@ -129,7 +134,16 @@ func (cs *controllerServer) CreateVolume(ctx context.Context, req *csi.CreateVol
 	// Parsed before the capability loop below, which needs the protocol to tell
 	// whether the requested access type can be served.
 	protocol := strings.ToLower(params["protocol"])
-	if protocol == "" {
+	if swarm {
+		if protocol != "" && protocol != utils.ProtocolNfs {
+			return nil, status.Error(codes.InvalidArgument, "Swarm only supports NFS volumes")
+		}
+		if volContentSrc != nil {
+			return nil, status.Error(codes.InvalidArgument, "Swarm only supports empty volume provisioning")
+		}
+		protocol = utils.ProtocolNfs
+		volName = swarmVolumeName(volName)
+	} else if protocol == "" {
 		protocol = utils.ProtocolDefault
 	} else if !isProtocolSupport(protocol) {
 		return nil, status.Error(codes.InvalidArgument, "Unsupported volume protocol")
@@ -141,6 +155,10 @@ func (cs *controllerServer) CreateVolume(ctx context.Context, req *csi.CreateVol
 
 		if !cs.isVolumeAccessModeSupport(accessMode) {
 			return nil, status.Errorf(codes.InvalidArgument, "Invalid volume capability access mode")
+		}
+
+		if swarm && cap.GetMount() == nil {
+			return nil, status.Error(codes.InvalidArgument, "Swarm requires an NFS mount volume")
 		}
 
 		// Share-backed protocols hand out a directory, never a raw block device,
@@ -171,6 +189,11 @@ func (cs *controllerServer) CreateVolume(ctx context.Context, req *csi.CreateVol
 		} else {
 			return nil, status.Errorf(codes.InvalidArgument, "Invalid volume content source")
 		}
+	}
+
+	if swarm && capacity.GetLimitBytes() > 0 &&
+		utils.MBToBytes(utils.BytesToMBCeil(sizeInByte)) > capacity.GetLimitBytes() {
+		return nil, status.Error(codes.InvalidArgument, "Rounded NFS quota exceeds the capacity limit")
 	}
 
 	isThin := true
@@ -207,6 +230,12 @@ func (cs *controllerServer) CreateVolume(ctx context.Context, req *csi.CreateVol
 	}
 
 	nfsVer := parseNfsVesrion(mountOptions)
+	if swarm && nfsVer != "" && nfsVer != swarmNFSVersion {
+		return nil, status.Error(codes.InvalidArgument, "Swarm only supports NFSv4.1")
+	}
+	if swarm {
+		nfsVer = swarmNFSVersion
+	}
 	if nfsVer != "" && !isNfsVersionAllowed(nfsVer) {
 		return nil, status.Errorf(codes.InvalidArgument, "Unsupported nfsvers: %s", nfsVer)
 	}
@@ -231,6 +260,10 @@ func (cs *controllerServer) CreateVolume(ctx context.Context, req *csi.CreateVol
 		Reclaim:          utils.StringToBoolean(params["enableSpaceReclamation"]),
 	}
 
+	if swarm {
+		spec.ShareDescription = models.SwarmNFSShareDescription
+	}
+
 	// idempotency
 	// Note: an SMB PV may not be tested existed precisely because the share folder name was sliced from k8sVolumeName
 	k8sVolume, err := cs.dsmService.GetVolumeByName(volName)
@@ -248,6 +281,17 @@ func (cs *controllerServer) CreateVolume(ctx context.Context, req *csi.CreateVol
 	} else {
 		// already existed
 		log.Debugf("Volume [%s] already exists in [%s], backing name: [%s]", volName, k8sVolume.DsmIp, k8sVolume.Name)
+	}
+
+	if swarm {
+		if k8sVolume.Share.Desc != models.SwarmNFSShareDescription ||
+			(spec.DsmIp != "" && k8sVolume.DsmIp != spec.DsmIp) ||
+			(params["location"] != "" && k8sVolume.Location != params["location"]) {
+			return nil, status.Error(codes.AlreadyExists, "Existing volume name has incompatible storage")
+		}
+		if limit := capacity.GetLimitBytes(); limit > 0 && k8sVolume.SizeInBytes > limit {
+			return nil, status.Error(codes.AlreadyExists, "Existing quota exceeds the capacity limit")
+		}
 	}
 
 	if (k8sVolume.Protocol == utils.ProtocolIscsi && k8sVolume.SizeInBytes != sizeInByte) ||
@@ -278,6 +322,19 @@ func (cs *controllerServer) DeleteVolume(ctx context.Context, req *csi.DeleteVol
 	volumeId := req.GetVolumeId()
 	if volumeId == "" {
 		return nil, status.Errorf(codes.InvalidArgument, "No volume id is provided")
+	}
+
+	if cs.Driver.swarmNodeIPs != nil {
+		volume, err := cs.dsmService.GetVolume(volumeId)
+		if err != nil {
+			return nil, status.Errorf(codes.Unavailable, "Could not look up Swarm volume: %v", err)
+		}
+		if volume == nil {
+			return &csi.DeleteVolumeResponse{}, nil
+		}
+		if volume.Share.Desc != models.SwarmNFSShareDescription {
+			return nil, status.Error(codes.FailedPrecondition, "Volume is missing the Swarm NFS share marker")
+		}
 	}
 
 	if err := cs.dsmService.DeleteVolume(volumeId); err != nil {
@@ -600,7 +657,7 @@ func (cs *controllerServer) ControllerExpandVolume(ctx context.Context, req *csi
 	}
 
 	nodeExpansion := false
-	if (k8sVolume.Protocol == utils.ProtocolIscsi || k8sVolume.Protocol == utils.ProtocolNvme) {
+	if k8sVolume.Protocol == utils.ProtocolIscsi || k8sVolume.Protocol == utils.ProtocolNvme {
 		nodeExpansion = true
 	}
 

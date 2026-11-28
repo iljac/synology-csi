@@ -1,0 +1,28 @@
+{
+  "description": "Synology NFS CSI driver for Docker Swarm",
+  "documentation": "https://github.com/iljac/synology-csi/tree/swarm-integration/docs/swarm",
+  "entrypoint": ["/usr/local/bin/synology-csi-swarm"],
+  "interface": {
+    "types": ["docker.csicontroller/1.0", "docker.csinode/1.0"],
+    "socket": "synology-csi.sock"
+  },
+  "network": {"type": "host"},
+  "linux": {"capabilities": ["CAP_SYS_ADMIN"]},
+  "propagatedMount": "/data/published",
+  "env": [
+    {"name": "CSI_ENDPOINT", "value": "unix:///run/docker/plugins/synology-csi.sock"},
+    {"name": "CSI_NODE_ID", "value": "", "settable": ["value"]},
+    {"name": "SWARM_NODE_IPS", "value": "", "settable": ["value"]}
+  ],
+  "mounts": [
+    {
+      "name": "client-info",
+      "description": "Host DSM client-info.yml mounted read-only",
+      "type": "bind",
+      "source": "/etc/synology/client-info.yml",
+      "destination": "/etc/synology/client-info.yml",
+      "options": ["bind", "ro"],
+      "settable": ["source"]
+    }
+  ]
+}

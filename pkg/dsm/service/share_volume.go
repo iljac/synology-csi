@@ -206,12 +206,16 @@ func (service *DsmService) createSMBorNFSVolumeByDsm(dsm *webapi.DSM, spec *mode
 
 	// 3. Create Share
 	sizeInMB := utils.BytesToMBCeil(spec.Size)
+	description := spec.ShareDescription
+	if description == "" {
+		description = "Created by Synology K8s CSI"
+	}
 	shareSpec := webapi.ShareCreateSpec{
 		Name: spec.ShareName,
 		ShareInfo: webapi.ShareInfo{
 			Name:                spec.ShareName,
 			VolPath:             spec.Location,
-			Desc:                "Created by Synology K8s CSI",
+			Desc:                description,
 			EnableShareCow:      false,
 			EnableRecycleBin:    true,
 			RecycleBinAdminOnly: true,
@@ -244,7 +248,7 @@ func (service *DsmService) createSMBorNFSVolumeByDsm(dsm *webapi.DSM, spec *mode
 
 // shareToVolume decides whether a share is an NFS or an SMB volume.
 //
-// The only way to tell them apart is whether the share has an NFS export rule,
+// Existing Kubernetes shares are classified by whether they have an NFS export rule,
 // and reading that rule costs a call to the privilege API. That call is the
 // expensive part of listing: on the DSM side it takes a shared lock on
 // smb.conf, which creating and deleting shares hold exclusively, so asking
@@ -252,6 +256,9 @@ func (service *DsmService) createSMBorNFSVolumeByDsm(dsm *webapi.DSM, spec *mode
 // Callers that are looking for one particular share should use
 // findSMBorNFSVolume rather than classifying everything.
 func (service *DsmService) shareToVolume(dsm *webapi.DSM, share webapi.ShareInfo) (*models.K8sVolumeRespSpec, error) {
+	if share.Desc == models.SwarmNFSShareDescription {
+		return DsmShareToK8sVolume(dsm.Ip, share, utils.ProtocolNfs), nil
+	}
 	sharePrivilege, err := dsm.ShareNfsPrivilegeLoad(share.Name)
 	if err != nil {
 		return nil, err

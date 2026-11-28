@@ -5,6 +5,7 @@
 package main
 
 import (
+	"fmt"
 	"os"
 	"os/signal"
 	"syscall"
@@ -23,6 +24,8 @@ var (
 	// CSI options
 	csiNodeID         = "CSINode"
 	csiEndpoint       = "unix:///var/lib/kubelet/plugins/" + driver.DriverName + "/csi.sock"
+	swarmMode         bool
+	swarmNodeIPs      string
 	csiClientInfoPath = "/etc/synology/client-info.yml"
 	// Logging
 	logLevel       = "info"
@@ -41,6 +44,9 @@ var rootCmd = &cobra.Command{
 	Short:        "Synology CSI Driver",
 	SilenceUsage: true,
 	RunE: func(_ *cobra.Command, _ []string) error {
+		if swarmMode && webapiDebug {
+			return fmt.Errorf("WebAPI debug logging is disabled in Swarm mode")
+		}
 		if webapiDebug {
 			logger.WebapiDebug = true
 			logLevel = "debug"
@@ -72,13 +78,23 @@ func driverStart() error {
 		return err
 	}
 
+	if swarmMode && len(info.Clients) != 1 {
+		return fmt.Errorf("Swarm mode requires exactly one DSM in client-info.yml")
+	}
+	defer dsmService.RemoveAllDsms()
+
 	for _, client := range info.Clients {
+		if swarmMode && (!client.Https || client.InsecureSkipVerify) {
+			return fmt.Errorf("Swarm requires HTTPS with certificate verification for the DSM API")
+		}
 		err := dsmService.AddDsm(client)
 		if err != nil {
+			if swarmMode {
+				return err
+			}
 			log.Errorf("Failed to add DSM: %s, error: %v", client.Host, err)
 		}
 	}
-	defer dsmService.RemoveAllDsms()
 
 	// 2. Create command executor
 	cmdMap := map[string]string{
@@ -95,7 +111,12 @@ func driverStart() error {
 	tools := driver.NewTools(cmdExecutor)
 
 	// 3. Create and Run the Driver
-	drv, err := driver.NewControllerAndNodeDriver(csiNodeID, csiEndpoint, dsmService, tools)
+	var drv *driver.Driver
+	if swarmMode {
+		drv, err = driver.NewSwarmDriver(csiNodeID, csiEndpoint, swarmNodeIPs, dsmService, tools)
+	} else {
+		drv, err = driver.NewControllerAndNodeDriver(csiNodeID, csiEndpoint, dsmService, tools)
+	}
 	if err != nil {
 		log.Errorf("Failed to create driver: %v", err)
 		return err
@@ -122,6 +143,8 @@ func main() {
 }
 
 func addFlags(cmd *cobra.Command) {
+	cmd.PersistentFlags().BoolVar(&swarmMode, "swarm", false, "Enable Docker Swarm NFS integration")
+	cmd.PersistentFlags().StringVar(&swarmNodeIPs, "swarm-node-ips", "", "Comma-separated NFS client IPv4 addresses of eligible Swarm nodes")
 	cmd.PersistentFlags().StringVar(&csiNodeID, "nodeid", csiNodeID, "Node ID")
 	cmd.PersistentFlags().StringVarP(&csiEndpoint, "endpoint", "e", csiEndpoint, "CSI endpoint")
 	cmd.PersistentFlags().StringVarP(&csiClientInfoPath, "client-info", "f", csiClientInfoPath, "Path of Synology config yaml file")

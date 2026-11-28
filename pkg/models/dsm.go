@@ -6,6 +6,8 @@ import (
 	"fmt"
 )
 
+const SwarmNFSShareDescription = "Created by Synology CSI for Docker Swarm (NFS)"
+
 const (
 	K8sCsiName       = "Kubernetes CSI"
 
